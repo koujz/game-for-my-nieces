@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>マリオ風アクションゲーム</title>
+    <style>
+        body { margin: 0; padding: 0; background-color: #333; color: white; font-family: sans-serif; text-align: center; }
+        
+        /* ゲーム画面のコンテナ */
+        #game-container { 
+            margin: 20px auto; 
+            position: relative; 
+            display: flex; 
+            justify-content: center; 
+            overflow: hidden; 
+            max-width: 800px; 
+            border: 4px solid #fff; /* 画面枠を追加 */
+        }
+        
+        .controls { margin-bottom: 10px; }
+        .ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        /* スマホ用攻撃ボタン */
+        #fire-btn {
+            pointer-events: auto;
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 70px;
+            height: 70px;
+            background-color: rgba(255, 69, 0, 0.7);
+            border-radius: 50%;
+            border: 3px solid white;
+            color: white;
+            font-weight: bold;
+            font-size: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+            touch-action: manipulation;
+            cursor: pointer;
+        }
+        #fire-btn:active { background-color: rgba(255, 69, 0, 1); transform: scale(0.95); }
+
+        /* クリア画面のオーバーレイ */
+        #game-over-screen {
+            display: none; /* 最初は隠す */
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background-color: rgba(0, 0, 0, 0.8);
+            color: white;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            pointer-events: auto;
+            z-index: 100;
+        }
+        #game-over-screen h1 { font-size: 40px; margin-bottom: 20px; color: yellow; text-shadow: 2px 2px #ff0000; }
+        #restart-btn {
+            padding: 15px 30px;
+            font-size: 20px;
+            background-color: #28a745;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        #restart-btn:hover { background-color: #218838; }
+
+        button, input { padding: 10px; font-size: 16px; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+</head>
+<body>
+
+    <div class="controls">
+        <h2>マリオ風アクションゲーム</h2>
+        <p>右奥にあるゴール（旗）を目指せ！</p>
+        <input type="file" id="photoInput" accept="image/*" capture="environment">
+    </div>
+
+    <div id="game-container">
+        <div class="ui-layer">
+            <div id="fire-btn">B</div>
+        </div>
+
+        <div id="game-over-screen">
+            <h1 id="status-text">GAME CLEAR!</h1>
+            <button id="restart-btn" onclick="restartGame()">もう一度遊ぶ</button>
+        </div>
+    </div>
+
+    <p>操作: 矢印キー移動 / スペース攻撃</p>
+
+    <script>
+        // グローバル変数でシーンを保持（HTMLボタンから呼ぶため）
+        let gameScene = null;
+
+        const config = {
+            type: Phaser.AUTO,
+            width: 800,
+            height: 600,
+            backgroundColor: '#87CEEB',
+            parent: 'game-container',
+            physics: {
+                default: 'arcade',
+                arcade: {
+                    gravity: { y: 1000 },
+                    debug: false 
+                }
+            },
+            scene: { preload: preload, create: create, update: update }
+        };
+
+        // ★★★ マップ設計図 ★★★
+        // G : ゴール（旗）を追加しました
+        const levelData = [
+            "                                                                                ",
+            "                                                                                ",
+            "                         ?   !   ?                                              ",
+            "                                                                                ",
+            "                                                                                ",
+            "      ?         ===     ===========                     ===                     ",
+            "                                            E                                   ",
+            "                                        =========                               ",
+            "         E            E     E                                   E            G  ",
+            "      =======       =====  =====                       =      =====         ====",
+            "                                                                                ",
+            "    @                                               E     E                     ",
+            "=====================================   ===========================   =========="
+        ];
+        const TILE_SIZE = 40; 
+
+        let player;
+        let platforms;
+        let blocks;
+        let items;
+        let enemies;
+        let fireballs;
+        let goal; // ★追加
+        let cursors;
+        let fireKey;
+        let game = new Phaser.Game(config);
+
+        let playerState = 'small'; 
+        let isInvincible = false;
+        let lastDirection = 'right';
+        let lastFired = 0;
+        let isGameActive = true; // ゲーム中かどうか
+
+        function preload() {
+            // this.load.image('キー名', 'ファイルパス');
+            this.load.image('player', 'mario.png');
+            this.load.image('enemy', 'kuribo.png');
+            this.load.image('mushroom', 'kinoko.png');
+            this.load.image('flower', 'flower.png');
+            
+            // ファイアボールも画像があればここで読み込みます
+            this.load.image('fireball', 'fireball.png');
+        }
+
+        function create() {
+            gameScene = this; 
+            isGameActive = true;
+            document.getElementById('game-over-screen').style.display = 'none';
+
+            // グラフィックス作成機能は、地面やブロックなどのために残しておきます
+            const g = this.make.graphics();
+            
+            // --- 地面とブロックの生成コードはそのまま残す ---
+            g.fillStyle(0x8B4513); g.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.lineStyle(2, 0x00ff00); g.strokeRect(0,0, TILE_SIZE, TILE_SIZE);
+            g.generateTexture('ground', TILE_SIZE, TILE_SIZE);
+
+            // ブロック類もそのまま...
+            g.clear(); g.fillStyle(0xffd700); g.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.lineStyle(2, 0x000000); g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.generateTexture('block', TILE_SIZE, TILE_SIZE);
+
+            g.clear(); g.fillStyle(0x888888); g.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.lineStyle(2, 0x000000); g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE);
+            g.generateTexture('emptyBlock', TILE_SIZE, TILE_SIZE);
+
+
+            // --- ★ここから下を削除（またはコメントアウト）します★ ---
+            // すでにpreloadで読み込んでいるので、以下の「generateTexture」は不要です。
+            /*
+            // プレイヤー生成（削除）
+            g.clear(); g.fillStyle(0xff0000); g.fillRect(0, 0, 30, 30);
+            g.generateTexture('player', 30, 30);
+
+            // 敵生成（削除）
+            g.clear(); g.fillStyle(0x0000ff); g.fillRect(0, 0, 30, 30);
+            g.generateTexture('enemy', 30, 30);
+
+            // アイテム生成（削除）
+            g.clear(); g.fillStyle(0xff8800); g.fillCircle(15, 15, 15); g.generateTexture('mushroom', 30, 30);
+            g.clear(); g.fillStyle(0xff0000); g.fillCircle(15, 15, 15); g.fillStyle(0xffff00); g.fillCircle(15, 15, 8); g.generateTexture('flower', 30, 30);
+            */
+            // ----------------------------------------------------
+            
+            // ファイアボールの画像を用意していない場合は、
+            // ファイアボール生成コードだけは残しておいてください。
+            //g.clear(); g.fillStyle(0xff4500); g.fillCircle(8, 8, 8); g.generateTexture('fireball', 16, 16);
+
+            // ゴールの旗も画像がないなら、そのまま残します
+            g.clear(); 
+            g.fillStyle(0xcccccc); g.fillRect(0, 0, 5, TILE_SIZE * 3);
+            g.fillStyle(0xff0000); g.fillTriangle(5, 10, 30, 20, 5, 30);
+            g.generateTexture('goal', 40, TILE_SIZE * 3);
+            // グループ作成
+            platforms = this.physics.add.staticGroup();
+            blocks = this.physics.add.staticGroup();
+            enemies = this.physics.add.group();
+            items = this.physics.add.group();
+            fireballs = this.physics.add.group();
+            // ゴールは1つですが静的オブジェクトとして扱います
+            goal = this.physics.add.staticGroup(); 
+
+            // マップ生成
+            let startX = 100;
+            let startY = 400;
+
+            levelData.forEach((row, rowIndex) => {
+                for (let colIndex = 0; colIndex < row.length; colIndex++) {
+                    const char = row[colIndex];
+                    const x = colIndex * TILE_SIZE + (TILE_SIZE / 2);
+                    const y = rowIndex * TILE_SIZE + (TILE_SIZE / 2);
+
+                    if (char === '=') {
+                        platforms.create(x, y, 'ground').refreshBody();
+                    } else if (char === '?') {
+                        blocks.create(x, y, 'block').setData('itemType', 'mushroom');
+                    } else if (char === '!') {
+                        blocks.create(x, y, 'block').setData('itemType', 'flower');
+                    } else if (char === 'E') {
+                        let enemy = enemies.create(x, y, 'enemy');
+                        enemy.setVelocityX(-100);
+                        enemy.setBounce(1, 0);
+                        enemy.setCollideWorldBounds(false);
+                    } else if (char === 'G') {
+                        // ★追加: ゴール配置（旗は高さがあるので位置調整）
+                        goal.create(x, y - TILE_SIZE, 'goal').refreshBody();
+                    } else if (char === '@') {
+                        startX = x; startY = y;
+                    }
+                }
+            });
+
+            // プレイヤー
+            player = this.physics.add.sprite(startX, startY, 'player');
+            player.setBounce(0.1);
+            player.setCollideWorldBounds(false);
+
+            // 衝突判定まとめ
+            this.physics.add.collider(player, platforms);
+            this.physics.add.collider(player, blocks, hitBlock, null, this);
+            this.physics.add.collider(enemies, platforms);
+            this.physics.add.collider(enemies, blocks);
+            this.physics.add.collider(player, enemies, hitEnemy, null, this);
+            this.physics.add.collider(items, platforms);
+            this.physics.add.collider(items, blocks);
+            this.physics.add.overlap(player, items, collectItem, null, this);
+            this.physics.add.collider(fireballs, platforms, bounceFireball, null, this);
+            this.physics.add.collider(fireballs, blocks, bounceFireball, null, this);
+            this.physics.add.overlap(fireballs, enemies, killEnemyWithFire, null, this);
+            
+            // ★追加: ゴール判定
+            this.physics.add.overlap(player, goal, reachGoal, null, this);
+
+            // カメラ
+            const mapWidth = levelData[0].length * TILE_SIZE;
+            const mapHeight = levelData.length * TILE_SIZE;
+            this.physics.world.setBounds(0, 0, mapWidth, mapHeight + 200);
+            this.cameras.main.setBounds(0, 0, mapWidth, mapHeight);
+            this.cameras.main.startFollow(player, true, 0.1, 0.1);
+
+            // 操作
+            cursors = this.input.keyboard.createCursorKeys();
+            fireKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+            
+            setupPhotoUpload(this);
+            setupTouchControls(this);
+        }
+
+        function update(time, delta) {
+            if (!isGameActive) return; // ゲーム終了時は操作不可
+
+            // 移動処理
+            if (cursors.left.isDown) {
+                player.setVelocityX(-200);
+                player.flipX = true;
+                lastDirection = 'left';
+            } else if (cursors.right.isDown) {
+                player.setVelocityX(200);
+                player.flipX = false;
+                lastDirection = 'right';
+            } else {
+                player.setVelocityX(0);
+            }
+
+            if (cursors.up.isDown && player.body.touching.down) {
+                player.setVelocityY(-600);
+            }
+
+            // スマホ操作
+            if (this.input.activePointer.isDown) {
+                if (this.input.activePointer.y < 500) { 
+                    if (this.input.activePointer.x < 400) {
+                        player.setVelocityX(-200);
+                        player.flipX = true;
+                        lastDirection = 'left';
+                    } else {
+                        player.setVelocityX(200);
+                        player.flipX = false;
+                        lastDirection = 'right';
+                        if (this.input.activePointer.y < 300 && player.body.touching.down) {
+                            player.setVelocityY(-600);
+                        }
+                    }
+                }
+            }
+
+            // 落下死
+            if (player.y > levelData.length * TILE_SIZE + 100) {
+                gameOver(false);
+            }
+
+            // 発射
+            if (Phaser.Input.Keyboard.JustDown(fireKey)) {
+                tryShoot(time);
+            }
+            fireballs.children.each(function(b) {
+                if (b.active && (b.x < this.cameras.main.scrollX - 100 || b.x > this.cameras.main.scrollX + 900)) {
+                    b.destroy();
+                }
+            }, this);
+
+            // 敵AI（崖回避）
+            enemies.children.each(function(enemy) {
+                if (enemy.body.blocked.down) {
+                    const direction = enemy.body.velocity.x > 0 ? 1 : -1;
+                    const checkX = enemy.x + (direction * (TILE_SIZE / 2 + 5));
+                    const gridX = Math.floor(checkX / TILE_SIZE);
+                    const gridY = Math.floor((enemy.y + TILE_SIZE / 2 + 5) / TILE_SIZE);
+
+                    if (gridY >= 0 && gridY < levelData.length && gridX >= 0 && gridX < levelData[0].length) {
+                        const tile = levelData[gridY][gridX];
+                        if (tile === ' ') {
+                            enemy.setVelocityX(enemy.body.velocity.x * -1);
+                        }
+                    } else {
+                        enemy.setVelocityX(enemy.body.velocity.x * -1);
+                    }
+                }
+            });
+        }
+
+        // --- ★追加: ゴール到達処理 ---
+        function reachGoal(player, goal) {
+            if (!isGameActive) return;
+            gameOver(true); // ゲームクリア！
+        }
+
+        // --- ★追加: ゲーム終了・クリア画面表示 ---
+        function gameOver(isClear) {
+            isGameActive = false;
+            player.setVelocity(0, 0);
+            player.setTint(isClear ? 0xffff00 : 0x555555); // クリアなら黄色く、死んだら暗く
+            gameScene.physics.pause(); // 物理停止
+
+            const screen = document.getElementById('game-over-screen');
+            const title = document.getElementById('status-text');
+            
+            if (isClear) {
+                title.innerText = "GAME CLEAR!!";
+                title.style.color = "yellow";
+            } else {
+                title.innerText = "GAME OVER";
+                title.style.color = "red";
+            }
+            screen.style.display = 'flex';
+        }
+
+        // HTML側のリスタートボタンから呼ばれる
+        function restartGame() {
+            resetPlayerState();
+            gameScene.scene.restart();
+        }
+
+        function resetPlayerState() {
+            playerState = 'small';
+            isInvincible = false;
+        }
+
+        // ダメージ処理
+        function hitEnemy(player, enemy) {
+            if (player.body.touching.down && enemy.body.touching.up) {
+                enemy.disableBody(true, true);
+                player.setVelocityY(-300);
+            } else {
+                takeDamage(this);
+            }
+        }
+
+        function takeDamage(scene) {
+            if (isInvincible) return;
+            if (playerState === 'fire') {
+                playerState = 'big';
+                updatePlayerAppearance();
+                triggerInvincibility(scene);
+            } else if (playerState === 'big') {
+                playerState = 'small';
+                updatePlayerAppearance();
+                triggerInvincibility(scene);
+            } else {
+                gameOver(false); // ゲームオーバー
+            }
+        }
+
+        function triggerInvincibility(scene) {
+            isInvincible = true;
+            scene.tweens.add({
+                targets: player,
+                alpha: 0.2,
+                duration: 100,
+                yoyo: true,
+                repeat: 10,
+                onComplete: () => {
+                    isInvincible = false;
+                    player.alpha = 1;
+                }
+            });
+        }
+
+function updatePlayerAppearance() {
+            player.clearTint();
+            
+            // すり抜け防止のために少し浮かせる
+            player.y -= 15; 
+
+            // ★修正ポイント: 倍率(setScale)ではなく「幅」でサイズを決める
+            // 通常時は幅30px、大きい時は45px (1.5倍) を基準にします
+            let targetWidth = 30; 
+
+            if (playerState === 'big') {
+                targetWidth = 45;
+            } else if (playerState === 'fire') {
+                targetWidth = 45;
+                player.setTint(0xffaa00);
+            }
+
+            // ★ここが重要: 
+            // 元画像のサイズに関係なく、指定した幅(targetWidth)になるようスケールを自動計算
+            player.displayWidth = targetWidth;
+            
+            // 縦の倍率(scaleY)を横の倍率(scaleX)と同じにして、写真の縦横比を崩さないようにする
+            player.scaleY = player.scaleX;
+
+            // ★重要: 見た目のサイズ変更に合わせて、当たり判定（Physics Body）も更新
+            // これをしないと、見た目は小さいのに当たり判定だけ巨大なままになることがあります
+            if (player.body) {
+                // テクスチャ本来のサイズをセット（Phaserが現在のスケールに合わせて自動計算してくれます）
+                player.body.setSize(player.width, player.height);
+                // 念のためオフセット（中心位置）もリセット
+                player.body.setOffset(0, 0); 
+            }
+        }
+        function collectItem(player, item) {
+            item.disableBody(true, true);
+            const type = item.texture.key;
+            if (type === 'mushroom') {
+                playerState = 'big';
+                updatePlayerAppearance();
+            } else if (type === 'flower') {
+                playerState = 'fire';
+                updatePlayerAppearance();
+            }
+        }
+
+        // その他の関数は変更なし
+        function tryShoot(time) {
+            if (playerState !== 'fire') return;
+            if (time < lastFired + 300) return;
+            lastFired = time;
+            const startX = lastDirection === 'left' ? player.x - 20 : player.x + 20;
+            const ball = fireballs.create(startX, player.y, 'fireball');
+            const velocityX = lastDirection === 'left' ? -400 : 400;
+            ball.setVelocity(velocityX, 100);
+            ball.setBounce(0.8);
+        }
+        function bounceFireball(ball, platform) {
+            if (ball.body.blocked.left || ball.body.blocked.right) { ball.destroy(); }
+        }
+        function killEnemyWithFire(ball, enemy) {
+            ball.destroy();
+            enemy.disableBody(true, true);
+        }
+        function hitBlock(player, block) {
+            if (block.body.touching.down && player.body.touching.up) {
+                if (block.texture.key === 'emptyBlock') return;
+                block.setTexture('emptyBlock');
+                const itemType = block.getData('itemType');
+                spawnItem(this, block.x, block.y - 32, itemType);
+            }
+        }
+        function spawnItem(scene, x, y, type) {
+            let item = items.create(x, y, type);
+            item.setBounce(0.8);
+            if (type === 'mushroom') { item.setVelocityX(100); } else { item.setVelocityX(0); }
+        }
+        function setupPhotoUpload(scene) {
+            const input = document.getElementById('photoInput');
+            input.addEventListener('change', (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.src = event.target.result;
+                    img.onload = () => {
+                        const textureKey = 'userPhoto_' + Date.now();
+                        scene.textures.addImage(textureKey, img);
+                        player.setTexture(textureKey);
+                        player.displayWidth = 40; 
+                        player.scaleY = player.scaleX;
+                        if (playerState !== 'small') {
+                            player.displayWidth = 40 * 1.5;
+                            player.displayHeight = player.displayHeight * 1.5;
+                        }
+                        player.body.setSize(player.width, player.height);
+                        player.y -= 20; 
+                    };
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+        function setupTouchControls(scene) {
+            const btn = document.getElementById('fire-btn');
+            const shootAction = (e) => { e.preventDefault(); tryShoot(scene.time.now); };
+            btn.addEventListener('touchstart', shootAction);
+            btn.addEventListener('mousedown', shootAction);
+        }
+    </script>
+</body>
+</html>
